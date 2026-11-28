@@ -456,7 +456,8 @@ public final class TrainerMod implements ModInitializer {
      * （迷你游戏/益智模式/生存模式的关卡列表 ChallengeScreen），以及开场
      * 动画板与试玩版推销板（GAMEMODE_INTRO/GAMEMODE_UPSELL——两者以
      * SCENE_PLAYING 呈现，场景枚举区分不了，须按模式判断；mBoard 判空是
-     * 因为 mGameMode 在板子回收后不复位，回主菜单时不得误伤按钮）。
+     * 因为 mGameMode 在板子回收后不复位，回主菜单时不得误伤按钮），以及
+     * 选关模组（pvz-level-select-mod）的三级轮播页——按覆盖控件类名识别。
      */
     private static boolean isOnExcludedPage() {
         if (sApp == null) {
@@ -470,13 +471,25 @@ public final class TrainerMod implements ModInitializer {
         boolean aIntroOrUpsellBoard = sApp.mBoard != null
                 && (sApp.mGameMode == io.github.pvzjre.portable.lawn.GameMode.GAMEMODE_INTRO
                 || sApp.mGameMode == io.github.pvzjre.portable.lawn.GameMode.GAMEMODE_UPSELL);
+        // 选关模组（pvz-level-select-mod）的页面：按类名识别其覆盖控件，零编译依赖
+        boolean aLevelSelectPage = false;
+        if (sApp.mWidgetManager != null) {
+            for (io.github.pvzjre.portable.sexy.Widget aWidget : sApp.mWidgetManager.mWidgets) {
+                if (aWidget.getClass().getName()
+                        .equals("io.github.pvzjre.levelselect.LevelSelectScreen")) {
+                    aLevelSelectPage = true;
+                    break;
+                }
+            }
+        }
         return sApp.mGameScene == GameScenes.SCENE_LOADING
                 || sApp.getDialog(io.github.pvzjre.portable.lawn.Dialogs.DIALOG_STORE) != null
                 || sApp.getDialog(io.github.pvzjre.portable.lawn.Dialogs.DIALOG_ALMANAC) != null
                 || sApp.mCreditScreen != null
                 || aLetterPage
                 || sApp.mChallengeScreen != null
-                || aIntroOrUpsellBoard;
+                || aIntroOrUpsellBoard
+                || aLevelSelectPage;
     }
 
     /** 关卡页"不掉阳光/不掉金币"开关（TrainerBoardCoinMixin 读取）。 */
