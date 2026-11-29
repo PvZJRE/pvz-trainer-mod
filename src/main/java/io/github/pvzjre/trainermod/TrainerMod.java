@@ -37,6 +37,7 @@ import io.github.pvzjre.portable.sexy.Checkbox;
 import io.github.pvzjre.portable.sexy.CheckboxListener;
 import io.github.pvzjre.portable.sexy.Dialog;
 import io.github.pvzjre.portable.sexy.EditListener;
+import io.github.pvzjre.portable.sexy.KeyCode;
 import io.github.pvzjre.portable.sexy.Slider;
 import io.github.pvzjre.portable.sexy.SliderListener;
 import io.github.pvzjre.portable.sexy.Widget;
@@ -237,6 +238,16 @@ public final class TrainerMod implements ModInitializer {
     private static boolean sAutoPauseOnOpen = true;
     /** 悬浮按钮始终置顶（关闭后会被选项之类的后开窗口覆盖层级）。 */
     private static boolean sAlwaysOnTop = true;
+    /** 配置：隐藏悬浮按钮（热键仍可开关修改器窗口）。 */
+    private static boolean sHideFloatButton;
+    /** 配置：开关修改器窗口的热键名（"F12" 等）。 */
+    private static String sHotkeyName = "F12";
+    /** 解析后的热键键码（-1 = 无效/禁用）。 */
+    private static int sHotkeyCode = KeyCode.KEYCODE_F12;
+    /** 配置对话框的快捷键捕获中（全局键钩子此时吞掉按键完成绑定）。 */
+    private static boolean sHotkeyListening;
+    /** 当前打开的配置对话框（捕获完成后回调它刷新按钮文字；关闭时置空）。 */
+    private static TrainerConfigDialog sConfigDialog;
     /** 主菜单 X+C 组合键的上次触发时间（防按键自动重复连发）。 */
     private static long sLastComboTriggerMs;
     /** 场地页的当前选择（行/列 1 起，种子/僵尸/物品/场景/音乐为引擎常量或序号）。 */
@@ -590,7 +601,46 @@ public final class TrainerMod implements ModInitializer {
     // 配置（config/pvz-trainer-mod.json）与配置入口
     // -------------------------------------------------------------------------------------
 
-    /** 读取配置；缺失或解析失败用默认值（两个开关都是开）。 */
+    /** 热键名 → 键码（支持 F1~F12 / 单个大写字母 / 0x 十六进制；未知回落 -1）。 */
+    private static int hotkeyCode(String theName) {
+        if (theName == null) {
+            return -1;
+        }
+        String aName = theName.trim();
+        if (aName.matches("F(?:1[0-2]|[1-9])")) {
+            return KeyCode.KEYCODE_F1 + Integer.parseInt(aName.substring(1)) - 1;
+        }
+        if (aName.length() == 1 && aName.charAt(0) >= 'A' && aName.charAt(0) <= 'Z') {
+            return aName.charAt(0);
+        }
+        if (aName.startsWith("0x")) {
+            try {
+                return Integer.parseInt(aName.substring(2), 16);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return -1;
+    }
+
+    /** 键码 → 热键名（F1~F12 / 大写字母 / 0x 十六进制）。 */
+    private static String hotkeyName(int theCode) {
+        if (theCode >= KeyCode.KEYCODE_F1 && theCode <= KeyCode.KEYCODE_F12) {
+            return "F" + (theCode - KeyCode.KEYCODE_F1 + 1);
+        }
+        if (theCode >= 'A' && theCode <= 'Z') {
+            return "" + (char) theCode;
+        }
+        return "0x" + Integer.toHexString(theCode).toUpperCase();
+    }
+
+    /** 应用新热键名（解析键码并写配置）。 */
+    private static void setHotkeyName(String theName) {
+        sHotkeyName = theName;
+        sHotkeyCode = hotkeyCode(theName);
+        saveConfig();
+    }
+
+    /** 读取配置；缺失或解析失败用默认值（开关默认开、悬浮按钮默认显示、热键默认 F12）。 */
     private static void loadConfig() {
         try {
             String aJson = java.nio.file.Files.readString(
@@ -598,6 +648,13 @@ public final class TrainerMod implements ModInitializer {
                             .getResourcePath(CONFIG_RELATIVE_PATH)));
             sAutoPauseOnOpen = !aJson.matches("(?s).*\"autoPauseOnOpen\"\\s*:\\s*false.*");
             sAlwaysOnTop = !aJson.matches("(?s).*\"alwaysOnTop\"\\s*:\\s*false.*");
+            sHideFloatButton = aJson.matches("(?s).*\"hideFloatButton\"\\s*:\\s*true.*");
+            java.util.regex.Matcher aHotkey = java.util.regex.Pattern
+                    .compile("\"hotkey\"\\s*:\\s*\"([^\"]+)\"").matcher(aJson);
+            if (aHotkey.find()) {
+                sHotkeyName = aHotkey.group(1);
+                sHotkeyCode = hotkeyCode(sHotkeyName);
+            }
         } catch (IOException | RuntimeException ignored) {
             // 文件缺失/非法：保持默认值
         }
@@ -613,7 +670,9 @@ public final class TrainerMod implements ModInitializer {
             }
             java.nio.file.Files.writeString(aPath, "{\n"
                     + "  \"autoPauseOnOpen\": " + sAutoPauseOnOpen + ",\n"
-                    + "  \"alwaysOnTop\": " + sAlwaysOnTop + "\n}\n");
+                    + "  \"alwaysOnTop\": " + sAlwaysOnTop + ",\n"
+                    + "  \"hideFloatButton\": " + sHideFloatButton + ",\n"
+                    + "  \"hotkey\": \"" + sHotkeyName + "\"\n}\n");
         } catch (IOException | RuntimeException e) {
             LOGGER.warn("保存配置失败", e);
         }
@@ -624,7 +683,8 @@ public final class TrainerMod implements ModInitializer {
         if (sApp == null || sApp.getDialog(TRAINER_CONFIG_DIALOG_ID) != null) {
             return;
         }
-        sApp.addDialog(TRAINER_CONFIG_DIALOG_ID, new TrainerConfigDialog());
+        sConfigDialog = new TrainerConfigDialog();
+        sApp.addDialog(TRAINER_CONFIG_DIALOG_ID, sConfigDialog);
     }
 
     /** 主菜单 X+C 组合键（GameSelector.keyDown 经 Mixin 转发到这里）。 */
@@ -650,6 +710,60 @@ public final class TrainerMod implements ModInitializer {
         }
         sLastComboTriggerMs = aNow;
         openConfigDialog();
+    }
+
+    /**
+     * 全局热键（WidgetManager.keyDown 键路由经 Mixin 转发到这里）。返回 true 表示按键已
+     * 消费，Mixin 会让 keyDown 直接返回、不再路由给焦点控件。
+     */
+    public static boolean onGlobalKeyDown(int theKey) {
+        if (sApp == null || sApp.mWidgetManager == null) {
+            return false;
+        }
+        // 快捷键捕获中：任意键在此完成绑定并吞掉——modal 对话框的焦点在子控件上，
+        // 按键不会经过对话框自己的 keyDown，必须在全局钩子里捕获；ESC 只取消捕获
+        if (sHotkeyListening) {
+            if (theKey >= 0 && theKey < 0xFF && sApp.mWidgetManager.mKeyDown[theKey]) {
+                return false; // 按住中的自动重复不当作新按键
+            }
+            sHotkeyListening = false;
+            if (theKey != KeyCode.KEYCODE_ESCAPE) {
+                setHotkeyName(hotkeyName(theKey));
+            }
+            if (sConfigDialog != null) {
+                sConfigDialog.onHotkeyLabelChanged();
+            }
+            return true;
+        }
+        if (theKey != sHotkeyCode) {
+            return false; // 非绑定键
+        }
+        if (sButton == null) {
+            return false;
+        }
+        // 本钩子在 keyDown 的 mKeyDown 置位之前运行，此刻仍为 true 即按住中的自动重复
+        if (theKey >= 0 && theKey < 0xFF && sApp.mWidgetManager.mKeyDown[theKey]) {
+            return false;
+        }
+        if (isOnExcludedPage()) {
+            return false; // 排除页（选关页等）：热键无效
+        }
+        if (sApp.getDialog(TRAINER_CONFIG_DIALOG_ID) != null) {
+            return false; // 配置对话框开着：不做窗口切换
+        }
+        // 与 X+C 组合键同款：在按键回调里直接开/关对话框（经验证安全）
+        toggleTrainerDialog();
+        return true;
+    }
+
+    /** 热键切换：修改器窗口开则关闭（与收起同一流程），关则展开（与悬浮按钮同一流程）。 */
+    private static void toggleTrainerDialog() {
+        if (sDialogOpen) {
+            sApp.killDialog(TRAINER_DIALOG_ID);
+            sDialogOpen = false;
+        } else if (sButton != null) {
+            sButton.openDialog();
+        }
     }
 
     private static void createButton() {
@@ -1671,7 +1785,7 @@ public final class TrainerMod implements ModInitializer {
             // 常驻：除加载画面、自身对话框展开与各排除页（见
             // isOnExcludedPage）外都显示；mVisible=false 不参与命中测试
             boolean aExcluded = isOnExcludedPage();
-            mVisible = !aExcluded && !sDialogOpen;
+            mVisible = !aExcluded && !sDialogOpen && !sHideFloatButton;
 
             // 排除页上展开的修改器窗口自动收起（从其他页打开状态跳转过去时）
             if (aExcluded && sDialogOpen && sApp.getDialog(TRAINER_DIALOG_ID) != null) {
@@ -3699,23 +3813,30 @@ public final class TrainerMod implements ModInitializer {
     // -------------------------------------------------------------------------------------
 
     /**
-     * 配置对话框：修改器的设置项（当前：展开自动暂停），改动即写 config/pvz-trainer-mod.json。
-     * 主菜单 X+C 组合键与 ModMenu 的"配置"入口共用；modal=true（主菜单上无棋盘可暂停）。
+     * 配置对话框：修改器的设置项（展开自动暂停 / 按钮置顶 / 关闭悬浮按钮 / 热键绑定），
+     * 改动即写 config/pvz-trainer-mod.json。主菜单 X+C 组合键与 ModMenu 的"配置"入口共用；
+     * modal=true（主菜单上无棋盘可暂停）。
      */
     private static final class TrainerConfigDialog extends LawnDialog implements CheckboxListener {
 
         private static final int CHECKBOX_WIDTH = 46;
         private static final int CHECKBOX_HEIGHT = 45;
         private static final int ROW_HEIGHT = 50;
+        private static final int ID_CHECK_HIDE_FLOAT = 2201;
+        private static final int ID_BUTTON_HOTKEY = 2202;
 
         private final Checkbox mAutoPauseCheck;
         private final Checkbox mAlwaysOnTopCheck;
+        private final Checkbox mHideFloatCheck;
+        private final LawnStoneButton mHotkeyButton;
 
         TrainerConfigDialog() {
             super(sApp, TRAINER_CONFIG_DIALOG_ID, true, "修改器配置", "", "关 闭", Dialog.BUTTONS_FOOTER);
             mAutoPauseCheck = LawnCommon.makeNewCheckbox(ID_CHECK_AUTO_PAUSE, this, sAutoPauseOnOpen);
             mAlwaysOnTopCheck = LawnCommon.makeNewCheckbox(ID_CHECK_ALWAYS_ON_TOP, this, sAlwaysOnTop);
-            calcSize(80, 2 * ROW_HEIGHT + 56);
+            mHideFloatCheck = LawnCommon.makeNewCheckbox(ID_CHECK_HIDE_FLOAT, this, sHideFloatButton);
+            mHotkeyButton = GameButton.makeButton(ID_BUTTON_HOTKEY, this, hotkeyButtonLabel());
+            calcSize(80, 4 * ROW_HEIGHT + 56);
 
             // addDialog 只在 mWidth==0 时自动摆放，calcSize 后已是非零——自己居中
             int aX = Math.max(8, (sApp.mWidth - mWidth) / 2);
@@ -3728,12 +3849,18 @@ public final class TrainerMod implements ModInitializer {
             super.addedToManager(theWidgetManager);
             addWidget(mAutoPauseCheck);
             addWidget(mAlwaysOnTopCheck);
+            addWidget(mHideFloatCheck);
+            addWidget(mHotkeyButton);
         }
 
         @Override
         public void removedFromManager(WidgetManager theWidgetManager) {
+            sConfigDialog = null; // 关闭对话框时解除回调引用并放弃未完成的快捷键捕获
+            sHotkeyListening = false;
             removeWidget(mAutoPauseCheck);
             removeWidget(mAlwaysOnTopCheck);
+            removeWidget(mHideFloatCheck);
+            removeWidget(mHotkeyButton);
             super.removedFromManager(theWidgetManager);
         }
 
@@ -3744,13 +3871,20 @@ public final class TrainerMod implements ModInitializer {
             // 两行各占一个复选框行
             Font aFont = io.github.pvzjre.portable.lawn.Resources
                     .getFontById(io.github.pvzjre.portable.lawn.Resources.FONT_BRIANNETOD12_ID);
-            String[] aNames = {"展开修改器时自动暂停", "悬浮按钮始终置顶"};
-            Checkbox[] aChecks = {mAutoPauseCheck, mAlwaysOnTopCheck};
+            String[] aNames = {"展开修改器时自动暂停", "悬浮按钮始终置顶", "关闭悬浮按钮"};
+            Checkbox[] aChecks = {mAutoPauseCheck, mAlwaysOnTopCheck, mHideFloatCheck};
             for (int i = 0; i < aNames.length; i++) {
                 int aGroupWidth = CHECKBOX_WIDTH + 10 + aFont.stringWidth(aNames[i]);
                 aChecks[i].resize(getLeft() + Math.max(0, (getWidth() - aGroupWidth) / 2),
                         getTop() + i * ROW_HEIGHT, CHECKBOX_WIDTH, CHECKBOX_HEIGHT);
             }
+            // 快捷键行：石钮（原生默认 0 宽，会被自己的 mClip 裁没——按文字宽显式给足，
+            // 并按左帽+整数中块+右帽取整；高度对齐石贴图，矮了裁底边）居中放在第四行
+            int aStoneHeight = Math.max(33, stoneArtHeight());
+            int aStoneWidth = stoneSnappedWidth(aFont.stringWidth(hotkeyButtonLabel()) + 60);
+            mHotkeyButton.resize(getLeft() + Math.max(0, (getWidth() - aStoneWidth) / 2),
+                    getTop() + aNames.length * ROW_HEIGHT + (ROW_HEIGHT - aStoneHeight) / 2,
+                    aStoneWidth, aStoneHeight);
         }
 
         @Override
@@ -3759,8 +3893,8 @@ public final class TrainerMod implements ModInitializer {
             Font aFont = io.github.pvzjre.portable.lawn.Resources
                     .getFontById(io.github.pvzjre.portable.lawn.Resources.FONT_BRIANNETOD12_ID);
             g.setFont(aFont);
-            Checkbox[] aChecks = {mAutoPauseCheck, mAlwaysOnTopCheck};
-            String[] aNames = {"展开修改器时自动暂停", "悬浮按钮始终置顶"};
+            Checkbox[] aChecks = {mAutoPauseCheck, mAlwaysOnTopCheck, mHideFloatCheck};
+            String[] aNames = {"展开修改器时自动暂停", "悬浮按钮始终置顶", "关闭悬浮按钮"};
             for (int i = 0; i < aNames.length; i++) {
                 g.setColor(new io.github.pvzjre.portable.sexy.Color(232, 218, 160));
                 g.drawString(aNames[i], aChecks[i].mX + CHECKBOX_WIDTH + 10,
@@ -3768,14 +3902,32 @@ public final class TrainerMod implements ModInitializer {
             }
         }
 
-        // Dialog 的 ButtonListener：1000 = footer"关 闭"
+        // Dialog 的 ButtonListener：1000 = footer"关 闭"，2202 = 快捷键按钮
         @Override
         public void buttonDepress(int theId) {
             if (theId == Dialog.ID_FOOTER) {
                 sApp.killDialog(mId);
                 return;
             }
+            if (theId == ID_BUTTON_HOTKEY) {
+                sHotkeyListening = !sHotkeyListening; // 点一下进入捕获，再点一下取消
+                mHotkeyButton.setLabel(hotkeyButtonLabel());
+                return;
+            }
             super.buttonDepress(theId);
+        }
+
+        // Widget.keyDown 不覆写：modal 对话框的焦点在子控件上，按键不会经过对话框
+        // 自己——快捷键捕获在全局钩子（TrainerMod.onGlobalKeyDown）里完成
+
+        /** 捕获结束（完成绑定或取消）后由全局钩子回调，刷新快捷键行按钮文字。 */
+        void onHotkeyLabelChanged() {
+            mHotkeyButton.setLabel(hotkeyButtonLabel());
+        }
+
+        /** 快捷键行按钮的显示文字（捕获中与平时不同）。文案避开字库缺字形的字（快捷键/绑）。 */
+        private static String hotkeyButtonLabel() {
+            return sHotkeyListening ? "按下任意..." : "修改器按钮：" + sHotkeyName;
         }
 
         // CheckboxListener：改动即写配置文件
@@ -3790,6 +3942,10 @@ public final class TrainerMod implements ModInitializer {
                 sAlwaysOnTop = theChecked;
                 saveConfig();
                 LOGGER.info("悬浮按钮始终置顶：{}", onOff(theChecked));
+            } else if (theId == ID_CHECK_HIDE_FLOAT) {
+                sHideFloatButton = theChecked;
+                saveConfig();
+                LOGGER.info("关闭悬浮按钮：{}", onOff(theChecked));
             }
         }
     }

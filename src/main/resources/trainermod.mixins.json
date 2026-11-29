@@ -18,6 +18,7 @@
     "TrainerGridItemMixin",
     "TrainerPlantCoinMixin",
     "TrainerProjectileMixin",
+    "TrainerWidgetManagerMixin",
     "TrainerZombieCombatMixin",
     "TrainerZombieBossMixin",
     "TrainerZombieFlyerMixin",
